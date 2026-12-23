@@ -1,0 +1,710 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AI chat: webhook system design</title><style>*{box-sizing:border-box}body{margin:0;background:#faf9f6;color:#22211f;font:16px/1.65 system-ui,-apple-system,"Segoe UI",sans-serif}main{max-width:820px;margin:auto;padding:32px 20px 64px}h1{font-size:28px;line-height:1.25;margin:0 0 6px}.meta{color:#66635d;margin:0 0 28px}section{margin:0 0 28px}section>h2{font-size:14px;margin:0 0 8px;color:#66635d}.user{background:#ece9e1;border-radius:12px;padding:16px 20px}.claude{padding:0 0 4px}h3{font-size:20px;margin:28px 0 8px}p,ul,ol{margin:0 0 12px}ul,ol{padding-left:26px}li>ul{margin:4px 0}code{background:#0000000f;border-radius:4px;padding:1px 5px;font:.88em ui-monospace,Consolas,monospace;overflow-wrap:anywhere}.tw{overflow-x:auto;margin:0 0 16px}table{border-collapse:collapse;width:100%;font-size:15px}th,td{border:1px solid #d9d5cb;padding:7px 10px;text-align:left;vertical-align:top}th{background:#f0ede5}a{color:#0b5a8f}.file{border:1px solid #d9d5cb;border-radius:8px;padding:9px 14px;display:inline-block;background:#fff}figure{margin:12px 0 20px;overflow-x:auto}svg{width:100%;min-width:560px;color:#6b6862}svg text{font-family:inherit}rect{stroke-width:.8}.th{font-size:14px;font-weight:600;text-anchor:middle;fill:#22211f}.ts{font-size:12px;text-anchor:middle;fill:#4d4a45}.lb{font-size:12px;fill:#4d4a45}.arr{fill:none;stroke:currentColor;stroke-width:1.4}.g rect{fill:#efefef;stroke:#5e5e5e}.u rect{fill:#eeedfe;stroke:#534ab7}.s rect{fill:#e1f5ee;stroke:#0f6e56}@media print{body{background:#fff}section>h2,h3{break-after:avoid}tr{break-inside:avoid}}</style></head><body><main><h1>AI chat: webhook system design</h1><p class="meta">Conversation with Claude, 23 December 2026. Research and tool steps are not shown.</p>
+<section class="user"><h2>User</h2><p>I&#39;m doing a system design assignment for a job application, and the company allows any use of AI.<br>Problem: receive 1 TB/day of webhook events, ignore duplicate retries so the same event isn&#39;t processed twice, and save everything safely even if downstream services crash.<br>Start with only these two things:</p>
+<ol>
+<li>Scale: average and peak events per second, bandwidth, and storage for 30 days and 1 year. State every assumption.</li>
+<li>Architecture: a simple high-level design showing the path of one event from arrival to final processing, and exactly when we tell the sender &quot;received&quot;.</li>
+</ol>
+<p>For each major choice, give the main alternative and why you rejected it. I know the MERN stack, so explain unfamiliar terms simply. Don&#39;t write the final document yet.</p>
+</section>
+<section class="claude"><h2>Claude</h2><p>I&#39;ll draw the event path first, then go through the numbers and the design choices.</p>
+<p>Here is the path of one event.</p>
+<figure><svg viewBox="0 0 680 536" role="img" aria-label="Path of one webhook event"><defs><marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1L8 5L1 9" fill="none" stroke="currentColor" stroke-width="1.5"/></marker></defs><g class="g"><rect x="250" y="40" width="180" height="56" rx="8"/><text class="th" x="340" y="63">Webhook sender</text><text class="ts" x="340" y="82">Retries without a 2xx</text></g><path d="M310 96V138" class="arr" marker-end="url(#a)"/><path d="M370 140V98" class="arr" marker-end="url(#a)"/><text class="lb" x="300" y="122" text-anchor="end">1. POST event</text><text class="lb" x="382" y="122" text-anchor="start">4. 200 "received"</text><g class="u"><rect x="250" y="140" width="180" height="56" rx="8"/><text class="th" x="340" y="163">Ingest API</text><text class="ts" x="340" y="182">Behind load balancer</text></g><path d="M310 196V238" class="arr" marker-end="url(#a)"/><path d="M370 240V198" class="arr" marker-end="url(#a)"/><text class="lb" x="300" y="222" text-anchor="end">2. Write event</text><text class="lb" x="382" y="222" text-anchor="start">3. Safely stored</text><g class="s"><rect x="250" y="240" width="180" height="56" rx="8"/><text class="th" x="340" y="263">Kafka</text><text class="ts" x="340" y="282">3 copies, 7 days</text></g><path d="M250 268H130V338" class="arr" marker-end="url(#a)"/><path d="M340 296V338" class="arr" marker-end="url(#a)"/><g class="u"><rect x="40" y="340" width="180" height="56" rx="8"/><text class="th" x="130" y="363">Archiver</text><text class="ts" x="130" y="382">Batches and compresses</text></g><g class="u"><rect x="250" y="340" width="180" height="56" rx="8"/><text class="th" x="340" y="363">Processor</text><text class="ts" x="340" y="382">Skips finished events</text></g><path d="M432 368H458" class="arr" marker-end="url(#a)" marker-start="url(#a)"/><g class="s"><rect x="460" y="340" width="180" height="56" rx="8"/><text class="th" x="550" y="363">Dedup store</text><text class="ts" x="550" y="382">Event IDs, 7 days</text></g><path d="M130 396V438" class="arr" marker-end="url(#a)"/><path d="M340 396V438" class="arr" marker-end="url(#a)"/><path d="M400 396V417H550V438" class="arr" marker-end="url(#a)"/><g class="s"><rect x="40" y="440" width="180" height="56" rx="8"/><text class="th" x="130" y="463">S3 archive</text><text class="ts" x="130" y="482">Raw events, 1 year</text></g><g class="g"><rect x="250" y="440" width="180" height="56" rx="8"/><text class="th" x="340" y="463">Downstream services</text><text class="ts" x="340" y="482">May crash safely</text></g><g class="s"><rect x="460" y="440" width="180" height="56" rx="8"/><text class="th" x="550" y="463">Retry and DLQ topics</text><text class="ts" x="550" y="482">Failed events wait here</text></g></svg></figure>
+<h3>1. Scale</h3>
+<p><strong>Assumptions</strong></p>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>#</th>
+<th>Assumption</th>
+<th>Why</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>A1</td>
+<td>1 TB = 10¹² bytes, and includes headers and duplicate retries</td>
+<td>It is what actually hits our servers</td>
+</tr>
+<tr>
+<td>A2</td>
+<td>Average event is 2 KB</td>
+<td>Typical small JSON; <strong>the most important guess</strong></td>
+</tr>
+<tr>
+<td>A3</td>
+<td>Peak is 5× average</td>
+<td>Webhooks are bursty (sales, sender retry storms)</td>
+</tr>
+<tr>
+<td>A4</td>
+<td>Every event counted as unique for storage</td>
+<td>Worst case, so we never under-provision</td>
+</tr>
+<tr>
+<td>A5</td>
+<td>JSON compresses about 4:1</td>
+<td>Reasonable for repetitive JSON; test on real data</td>
+</tr>
+<tr>
+<td>A6</td>
+<td>Senders stop retrying within 3 days</td>
+<td>We remember IDs for 7 days, leaving a margin</td>
+</tr>
+<tr>
+<td>A7</td>
+<td>We run on AWS</td>
+<td>The design works elsewhere with equivalent services</td>
+</tr>
+</tbody></table></div>
+<p><strong>Traffic</strong></p>
+<div class="tw"><table>
+<thead>
+<tr>
+<th></th>
+<th>Calculation</th>
+<th>Average</th>
+<th>Peak (5×)</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Events/day</td>
+<td>10¹² ÷ 2,000</td>
+<td>500 million</td>
+<td>n/a</td>
+</tr>
+<tr>
+<td>Events/second</td>
+<td>500M ÷ 86,400</td>
+<td><strong>~5,800</strong></td>
+<td><strong>~29,000</strong></td>
+</tr>
+<tr>
+<td>Bandwidth in</td>
+<td>10¹² ÷ 86,400</td>
+<td><strong>11.6 MB/s (93 Mbps)</strong></td>
+<td><strong>58 MB/s (463 Mbps)</strong></td>
+</tr>
+</tbody></table></div>
+<p>Event size changes the event rate, but not the bandwidth or raw storage:</p>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>Event size</th>
+<th>Average/s</th>
+<th>Peak/s</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>1 KB</td>
+<td>~11,600</td>
+<td>~58,000</td>
+</tr>
+<tr>
+<td>2 KB</td>
+<td>~5,800</td>
+<td>~29,000</td>
+</tr>
+<tr>
+<td>10 KB</td>
+<td>~1,160</td>
+<td>~5,800</td>
+</tr>
+</tbody></table></div>
+<p><strong>Storage</strong></p>
+<div class="tw"><table>
+<thead>
+<tr>
+<th></th>
+<th>Raw</th>
+<th>Compressed 4:1</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Archive, 30 days</td>
+<td><strong>30 TB</strong></td>
+<td><strong>7.5 TB</strong></td>
+</tr>
+<tr>
+<td>Archive, 1 year</td>
+<td><strong>365 TB</strong></td>
+<td><strong>~91 TB</strong></td>
+</tr>
+</tbody></table></div>
+<ul>
+<li><strong>Kafka buffer:</strong> 1 TB × 7 days × 3 copies = 21 TB. Keeping disks under 70% full means provisioning about 30 TB.</li>
+<li><strong>Dedup IDs:</strong> 500M × 7 days = 3.5 billion IDs. At about 100 bytes each, that is 350 GB.</li>
+</ul>
+<h3>2. Architecture</h3>
+<p><strong>Terms</strong></p>
+<ul>
+<li><strong>Kafka:</strong> a durable, append-only log on several servers. Reading an event doesn&#39;t delete it, so several programs can read independently.</li>
+<li><strong>Offset:</strong> a consumer&#39;s bookmark in that log. After a crash, it resumes from the last saved bookmark.</li>
+<li><strong>S3:</strong> very cheap, durable file storage.</li>
+<li><strong>DLQ (dead-letter queue):</strong> where events go after repeated failures, for a human to inspect.</li>
+<li><strong>Idempotent:</strong> doing it twice has the same effect as doing it once.</li>
+</ul>
+<p><strong>Path of one event</strong></p>
+<ol>
+<li>The sender POSTs the event. The ingest API (stateless Node.js servers) checks its signature and size.</li>
+<li>The API writes the raw event to Kafka, which keeps 3 copies in 3 data centres.</li>
+<li>Kafka confirms that at least 2 copies have it.</li>
+<li><strong>Only now do we return <code>200</code>.</strong> If Kafka doesn&#39;t confirm, we return <code>503</code> and the sender retries.</li>
+<li>The archiver separately batches events into compressed S3 files.</li>
+<li>The processor tries to claim <code>senderId + eventId</code> in the dedup store:<ul>
+<li><strong>New:</strong> claim it as <code>processing</code>, with an expiry time.</li>
+<li><strong>Already <code>done</code>:</strong> skip it.</li>
+<li><strong>Being processed:</strong> try again later.</li>
+</ul>
+</li>
+<li>It calls the downstream service, marks the ID <code>done</code>, then saves its offset.</li>
+<li>A failed event goes to the retry topic with growing delays, then to the DLQ.</li>
+</ol>
+<p><strong>What &quot;received&quot; means:</strong> the event is safely stored, <em>not</em> that it is processed.</p>
+<p><strong>When something crashes</strong></p>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>Failure</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>API dies before Kafka confirms</td>
+<td>No <code>200</code>, so the sender retries</td>
+</tr>
+<tr>
+<td>API dies after Kafka confirms, before <code>200</code></td>
+<td>The sender retries; dedup catches the copy</td>
+</tr>
+<tr>
+<td>Processor dies midway</td>
+<td>Its claim expires and the event is retried</td>
+</tr>
+<tr>
+<td>Downstream is down</td>
+<td>Pause processing; events wait in Kafka for up to 7 days</td>
+</tr>
+</tbody></table></div>
+<p>After a 6-hour outage, about 125 million events are waiting. If we can process at peak rate, the backlog clears in about 1.5 hours while live traffic continues.</p>
+<p><strong>The limit to admit in your answer:</strong> if the processor crashes after the downstream call but before marking <code>done</code>, that call happens again. So we also pass the event ID downstream as an idempotency key. The honest claim is &quot;at-least-once delivery, with effectively-once processing&quot;, not &quot;exactly once&quot;.</p>
+<h3>3. Choices and rejected alternatives</h3>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>Choice</th>
+<th>Main alternative</th>
+<th>Why rejected</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Reply after Kafka confirms</td>
+<td>Reply after processing</td>
+<td>Slow or crashed downstream services would cause timeouts and more retries</td>
+</tr>
+<tr>
+<td></td>
+<td>Reply immediately</td>
+<td>A crash loses an event we said we had</td>
+</tr>
+<tr>
+<td>Kafka (managed)</td>
+<td>SQS, a simpler AWS queue</td>
+<td>No replay once a message is deleted, and each extra consumer needs its own queue. <strong>SQS is easier to run</strong>, so it wins if replay isn&#39;t needed</td>
+</tr>
+<tr>
+<td>Queue first</td>
+<td>Write straight to MongoDB</td>
+<td>Bursts would hit the database directly, and its outage would stop us receiving</td>
+</tr>
+<tr>
+<td>Dedup in the processor</td>
+<td>Dedup in the API</td>
+<td>If we save the ID and crash before storing the event, the retry looks like a duplicate and <strong>the event is lost</strong></td>
+</tr>
+<tr>
+<td>DynamoDB for IDs</td>
+<td>Redis</td>
+<td>350 GB in memory is costly, and failover can lose recent IDs</td>
+</tr>
+<tr>
+<td></td>
+<td>MongoDB unique index</td>
+<td>It works, but we would have to manage sharding ourselves. DynamoDB offers the same &quot;insert only if absent&quot; check, plus automatic expiry</td>
+</tr>
+<tr>
+<td>S3 archive</td>
+<td>Keep everything in MongoDB</td>
+<td>Up to 365 TB of rarely read data doesn&#39;t belong in an expensive live database</td>
+</tr>
+</tbody></table></div>
+<p><strong>Likely interview trap:</strong> Kafka has an &quot;idempotent producer&quot; setting, but it only removes duplicates from <em>our API&#39;s own</em> retries to Kafka. A sender&#39;s retry is a new request, so we still need the dedup store.</p>
+<p><strong>Check before the next part:</strong> does the brief give an event size, a required cloud, or a guarantee that every event has a unique ID? Without an ID, we would have to hash the body, which could wrongly drop two genuine but identical events.</p>
+<p>Want me to put this on a Whiteboard?</p>
+</section>
+<section class="user"><h2>User</h2><p>The brief gives no event size, cloud or guaranteed event ID, so keep 2 KB and AWS as stated assumptions.<br>I want to test this design before going further. For each problem below, explain it with a short example, give 2 options with trade-offs, and recommend one. I&#39;ll make the final choice.</p>
+<ol>
+<li>Dedup cost: we do about two DynamoDB writes per event. Estimate the monthly cost and show ways to reduce it.</li>
+<li>Kafka fully down: we return 503, but some senders may not retry. How do we avoid losing those events?</li>
+<li>Slow worker: its claim expires while it&#39;s still running, so a second worker picks up the same event. What happens?</li>
+<li>Late duplicates: an event is replayed after its ID has expired. How do we handle it?</li>
+<li>No event ID: what do we use instead, and when could that wrongly drop a real event?</li>
+</ol>
+<p>Check current AWS prices if you can, otherwise mark them as estimates. Don&#39;t write the final document yet.</p>
+</section>
+<section class="claude"><h2>Claude</h2><p>I checked the DynamoDB prices on AWS&#39;s pages. They are <strong>US East (N. Virginia)</strong> rates, over a 30-day month; other regions, including Mumbai, will differ. Anything marked <em>estimate</em> I didn&#39;t verify.</p>
+<h3>1. Dedup cost</h3>
+<p><strong>Example:</strong> event <code>evt_1</code> arrives. We write <code>processing</code>, do the work, then write <code>done</code>: two paid writes.</p>
+<p>500M events × 2 writes × 30 days = <strong>30 billion writes a month</strong>. <a rel="noopener noreferrer" href="https://aws.amazon.com/dynamodb/pricing/on-demand/">A million on-demand writes costs $0.625, and a million reads $0.125.</a></p>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>Design</th>
+<th>Monthly cost</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Current: 2 writes, on-demand</td>
+<td><strong>~$18,750</strong></td>
+</tr>
+<tr>
+<td>1 read + 1 write, on-demand</td>
+<td>~$11,250</td>
+</tr>
+<tr>
+<td>1 read + 1 write, provisioned, 50% used</td>
+<td><strong>~$6,500</strong></td>
+</tr>
+<tr>
+<td>Redis-style cache (Valkey), 10 nodes with replicas</td>
+<td>~$10,000 (<em>estimate</em>)</td>
+</tr>
+</tbody></table></div>
+<ul>
+<li>Storing 7 days of IDs adds only about $175 (<em>estimate</em>).</li>
+<li>&quot;Provisioned&quot; means <a rel="noopener noreferrer" href="https://aws.amazon.com/dynamodb/pricing/provisioned/">paying hourly for reserved throughput: $0.00065 per write unit and $0.00013 per read unit</a>.</li>
+<li>Cost follows event count: 1 KB events would double it, and 10 KB events would cut it to a fifth.</li>
+</ul>
+<p><strong>Option A: one read, one write, provisioned.</strong> Drop the <code>processing</code> claim: check for <code>done</code>, do the work, then write <code>done</code>. To make this safe, use the event ID as the Kafka <em>partition key</em>, so copies of an event normally go to the same worker, one after another.</p>
+<ul>
+<li><strong>Pro:</strong> about 65% cheaper, with a small change.</li>
+<li><strong>Con:</strong> overlaps are still possible (problem 3). At twice average capacity, a 6-hour backlog takes about 6 hours to clear, not 1.5, unless we temporarily add capacity.</li>
+</ul>
+<p><strong>Option B: IDs on each worker&#39;s disk</strong>, backed up to Kafka.</p>
+<ul>
+<li><strong>Pro:</strong> no DynamoDB bill.</li>
+<li><strong>Con:</strong> a replacement worker must rebuild its data first, and it is much harder to operate.</li>
+</ul>
+<p><strong>Recommend A.</strong></p>
+<h3>2. Kafka fully down</h3>
+<p><strong>Example:</strong> Kafka is down for 20 minutes. Sender X gets a <code>503</code>, never retries, and its payment event is gone.</p>
+<p><strong>Option A: fall back to SQS.</strong> If Kafka doesn&#39;t confirm within about 2 seconds, save the event to SQS and return <code>200</code> once SQS confirms. A small job moves these events into Kafka later.</p>
+<ul>
+<li><strong>Pro:</strong> separate system, and cheap when idle.</li>
+<li><strong>Con:</strong> an extra path to test regularly. An event may land in both places, but dedup handles that.</li>
+</ul>
+<p><strong>Option B: a second Kafka cluster on standby.</strong></p>
+<ul>
+<li><strong>Pro:</strong> same tools and code.</li>
+<li><strong>Con:</strong> roughly doubles the Kafka cost, and a bad config change could break both.</li>
+</ul>
+<p><strong>Recommend A.</strong> If both Kafka and SQS fail, we still return <code>503</code>. If our API itself is unreachable, nothing on our side can save the event; we would need to fetch missed events from the sender, if it offers that.</p>
+<h3>3. Slow worker</h3>
+<p><strong>Example:</strong> Worker A claims <code>evt_1</code> for 60 seconds, but the work takes 90. At 60 seconds, Worker B takes over. Both add ₹500 to a wallet, so the customer gets ₹1,000.</p>
+<p>Removing the claim in 1A doesn&#39;t fix this. Kafka also reassigns a worker&#39;s events if it seems stuck.</p>
+<p><strong>Option A: heartbeat.</strong> The worker keeps extending its claim while it runs.</p>
+<ul>
+<li><strong>Pro:</strong> simple, and prevents most overlaps.</li>
+<li><strong>Con:</strong> a frozen worker can&#39;t extend its claim, but may wake up later and finish. It also brings back the claim writes.</li>
+</ul>
+<p><strong>Option B: make the final write idempotent.</strong> Save the event ID and the result in one database transaction, with a unique index on <code>eventId</code>. In MongoDB, the second worker&#39;s insert fails, so its ₹500 is rolled back too.</p>
+<ul>
+<li><strong>Pro:</strong> correct even when workers overlap.</li>
+<li><strong>Con:</strong> downstream must support it. External APIs need to accept an idempotency key.</li>
+</ul>
+<p><strong>Recommend B</strong>, plus a timeout on every downstream call. If a service supports neither method, a small double-processing risk remains.</p>
+<h3>4. Late duplicates</h3>
+<p><strong>Example:</strong> <code>evt_1</code> is processed on 1 December and its ID expires on 8 December. On 12 December the sender resends it, and it looks new.</p>
+<p><strong>Option A: quarantine old events.</strong> If the event&#39;s own creation time is over 7 days old, send it to a separate queue. A job checks the S3 archive for an earlier copy, and processes the event only if there is none.</p>
+<ul>
+<li><strong>Pro:</strong> cheap, and nothing is silently dropped.</li>
+<li><strong>Con:</strong> genuine late events are delayed, and it needs a reliable timestamp.</li>
+</ul>
+<p><strong>Option B: keep IDs longer.</strong> 90 days would cost about $2,250 a month in storage (<em>estimate</em>).</p>
+<ul>
+<li><strong>Pro:</strong> very simple.</li>
+<li><strong>Con:</strong> it only moves the deadline; day 91 has the same problem.</li>
+</ul>
+<p><strong>Recommend A.</strong> Option 3B is the safety net: if the <code>eventId</code> stays permanently on the business record, even a missed duplicate is rejected. Our own replays from S3 must keep the original ID for this to work.</p>
+<h3>5. No event ID</h3>
+<p><strong>Option A: hash the whole body</strong>, combined with the sender ID. A hash is a short fingerprint of the content.</p>
+<ul>
+<li><strong>Pro:</strong> works for any sender with no setup.</li>
+<li><strong>Con:</strong> it can be wrong both ways:<ul>
+<li><strong>Drops a real event:</strong> a customer buys the same ₹20 item twice, and both events are <code>{&quot;user&quot;:7,&quot;item&quot;:&quot;tea&quot;,&quot;amount&quot;:20}</code>. The second purchase is lost.</li>
+<li><strong>Misses a duplicate:</strong> the sender adds a new <code>sentAt</code> to each retry, so the hash changes.</li>
+</ul>
+</li>
+</ul>
+<p><strong>Option B: a key from business fields</strong>, set per sender, such as <code>orderId + eventType + updatedAt</code>.</p>
+<ul>
+<li><strong>Pro:</strong> ignores changing fields and reflects what the event means.</li>
+<li><strong>Con:</strong> setup for each sender, and poor fields still fail. With only <code>orderId + status</code>, an order going <code>paid → on_hold → paid</code> loses the last event.</li>
+</ul>
+<p><strong>Recommend B</strong>, with the hash as a fallback for senders we haven&#39;t set up. Log every hash match. The S3 archive keeps all copies, so a wrongly dropped event can be recovered.</p>
+<h3>Your decisions</h3>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>Problem</th>
+<th>My pick</th>
+<th>Depends on</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>1. Cost</td>
+<td>A: one read, one write</td>
+<td><strong>Needs 3B to be safe</strong></td>
+</tr>
+<tr>
+<td>2. Kafka down</td>
+<td>A: SQS fallback</td>
+<td>Dedup</td>
+</tr>
+<tr>
+<td>3. Slow worker</td>
+<td>B: idempotent final write</td>
+<td>Downstream support</td>
+</tr>
+<tr>
+<td>4. Late duplicates</td>
+<td>A: quarantine</td>
+<td>3B as safety net</td>
+</tr>
+<tr>
+<td>5. No ID</td>
+<td>B: business key</td>
+<td>Per-sender setup</td>
+</tr>
+</tbody></table></div>
+<p><strong>3B matters most:</strong> it is the real guarantee, and the dedup store becomes a cheaper first filter that stops most repeat work. If you reject 3B, keep the two-write claim in problem 1.</p>
+<p>Reply with your picks, such as &quot;1A, 2A, 3B, 4A, 5B&quot;, and I&#39;ll update the design to match.</p>
+</section>
+<section class="user"><h2>User</h2><p>Let&#39;s go with 1A, 2A, 3B and 5B, as you recommended. For 1A and 2A, sum up in two lines each the strongest reason for the choice and the strongest argument against it.<br>I don&#39;t accept 4A yet. If an event failed, sat in the DLQ and is replayed on day 8, the S3 check finds its copy and drops it, even though it was never processed. S3 proves received, not processed. How do we fix that?<br>Also:</p>
+<ol>
+<li>Ordering: partitioning by event ID can process &quot;paid&quot; and &quot;cancelled&quot; for one order out of order, and so can the SQS fallback. Compare partitioning by event ID with partitioning by order or customer ID, and explain how to handle late or out-of-order events.</li>
+<li>Peaks: we reserve 2x average but peak is 5x. How long are events delayed after a 1-hour peak, and is auto-scaling worth it?</li>
+<li>Storage: you used 100 bytes per ID earlier and about 200 now. Which is right?</li>
+</ol>
+<p>Then give me the updated architecture as one event&#39;s path, and list what changed. No final document yet.</p>
+</section>
+<section class="claude"><h2>Claude</h2><p>You&#39;re right about 4A: S3 proves we received an event, not that we processed it. <strong>Only proof of completion should let us drop an event.</strong></p>
+<h3>1A and 2A in brief</h3>
+<p><strong>1A: one read, one write</strong></p>
+<ul>
+<li><strong>For:</strong> it cuts the dedup bill from about $18,750 to $6,500 a month, and stops most repeats before they reach downstream.</li>
+<li><strong>Against:</strong> 3B already rejects duplicates, so if they are rare, we pay $6,500 a month for a filter we may not need.</li>
+</ul>
+<p><strong>2A: SQS fallback</strong></p>
+<ul>
+<li><strong>For:</strong> when Kafka is down, events from senders that never retry are still saved, at almost no idle cost.</li>
+<li><strong>Against:</strong> a rarely used path is the one most likely to be broken when needed, so we must send a little test traffic through it daily.</li>
+</ul>
+<h3>Fixing 4A: check receipts, not S3</h3>
+<p>In 3B, the <code>eventId</code> is saved in the same transaction as the result. Call that record a <strong>receipt</strong>: it exists only if processing succeeded.</p>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>Late event has</th>
+<th>Action</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>A receipt</td>
+<td>Drop it: it was processed</td>
+</tr>
+<tr>
+<td>No receipt</td>
+<td>Process it, even if S3 has a copy</td>
+</tr>
+</tbody></table></div>
+<p><strong>Your example:</strong> <code>evt_1</code> fails on day 1 and goes to the DLQ, so it has no receipt. On day 8 the replay finds none and processes it. If the sender also resends it, the unique index lets only one copy succeed.</p>
+<p><strong>A cost I missed:</strong> I suggested keeping IDs permanently, but that is about 182 billion receipts a year. Instead:</p>
+<ul>
+<li>Keep receipts in the database for 30 days (about 15 billion).</li>
+<li>Then export them to a cheap &quot;completed&quot; list in S3, filed by event creation date.</li>
+<li>Delete them from the database <strong>only after the export is verified</strong>. Otherwise a missing receipt could wrongly mean &quot;not processed&quot;.</li>
+</ul>
+<p><strong>Remaining gaps:</strong></p>
+<ul>
+<li>An external API call can&#39;t share our transaction. If it timed out and its idempotency key has expired, a person should check before replaying.</li>
+<li>An event with no timestamp can&#39;t be looked up by date, so its duplicates are caught for only 30 days.</li>
+</ul>
+<h3>1. Ordering</h3>
+<p><strong>My earlier choice of event ID was wrong for related events.</strong> &quot;Paid&quot; and &quot;cancelled&quot; have different event IDs, so different workers can process them in either order.</p>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>Partition by</th>
+<th>Pro</th>
+<th>Con</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Event ID</td>
+<td>Very even load</td>
+<td>No order between related events</td>
+</tr>
+<tr>
+<td><strong>Order ID</strong></td>
+<td>Keeps one order&#39;s events in arrival order; load is still well spread</td>
+<td>One stuck event can delay others in its partition</td>
+</tr>
+<tr>
+<td>Customer ID</td>
+<td>Also orders events across a customer&#39;s orders</td>
+<td>One huge customer can overload a partition</td>
+</tr>
+</tbody></table></div>
+<p><strong>Recommend order ID.</strong> Dedup still works, because copies of an event carry the same order ID. Use customer ID only where order matters across the whole customer, such as a wallet. If there is neither, use the event ID.</p>
+<p><strong>This isn&#39;t enough alone.</strong> Kafka keeps <em>arrival</em> order, but the sender, the retry topic and the SQS fallback can all change it. So the database update must also be safe out of order:</p>
+<ul>
+<li><strong>Full-state events</strong> (&quot;order is now shipped&quot;): update only if the event&#39;s version is newer than the saved one. Prefer a sequence number, since timestamps can tie or be wrong.</li>
+<li><strong>Change events</strong> (&quot;add ₹500&quot;): never skip a late one. Apply each exactly once; order usually doesn&#39;t matter.</li>
+<li><strong>Events that need an earlier one</strong> (&quot;refunded&quot; before &quot;paid&quot;): send to the retry topic, and alert if the earlier one never arrives.</li>
+</ul>
+<p><strong>Example:</strong> &quot;cancelled&quot; arrives before &quot;paid&quot;. We set the order to cancelled. When &quot;paid&quot; arrives, we record the payment but keep the status, then start a refund. Simply ignoring &quot;paid&quot; would lose track of real money.</p>
+<h3>2. Peaks</h3>
+<p>At 5× for one hour, with capacity for 2×:</p>
+<ul>
+<li><strong>Backlog:</strong> (28,935 − 11,574) × 3,600 = <strong>62.5 million events</strong></li>
+<li><strong>Worst delay:</strong> 62.5M ÷ 11,574 = <strong>90 minutes</strong>, for events arriving at the end of the peak</li>
+<li><strong>Back to normal:</strong> 62.5M ÷ 5,787 spare = <strong>3 hours after the peak ends</strong></li>
+</ul>
+<p>Senders still get their <code>200</code> quickly; only processing is late.</p>
+<p><strong>Auto-scaling is worth it.</strong> <a rel="noopener noreferrer" href="https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/AutoScaling.html">DynamoDB needs two straight minutes above target before it reacts, and the capacity change then takes several more.</a> Assuming 10 minutes in total:</p>
+<div class="tw"><table>
+<thead>
+<tr>
+<th></th>
+<th>Worst delay</th>
+<th>Cost</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Fixed 2×</td>
+<td>90 min</td>
+<td>~$6,500/month</td>
+</tr>
+<tr>
+<td><strong>Auto-scale to 5×</strong></td>
+<td><strong>~6 min</strong></td>
+<td>About $14 extra per peak hour</td>
+</tr>
+<tr>
+<td>Fixed 5×</td>
+<td>Near zero</td>
+<td>~$16,250/month</td>
+</tr>
+</tbody></table></div>
+<p>These costs cover DynamoDB only. The workers must scale too, based on Kafka backlog, and we need enough partitions from the start because adding them later changes which partition an order uses. <strong>Downstream must also handle 5×</strong>; if it can&#39;t, it sets the real delay.</p>
+<h3>3. Storage: 100 or 200 bytes?</h3>
+<p><strong>Use 200 for billing.</strong> The 100 bytes was my assumption for our own data. <a rel="noopener noreferrer" href="https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/CapacityUnitCalculations.html">DynamoDB&#39;s storage bill counts another 100 bytes of overhead on every item.</a></p>
+<ul>
+<li>Our data: 3.5 billion × 100 bytes = 350 GB</li>
+<li>Billed: 3.5 billion × 200 bytes = <strong>700 GB, about $175 a month</strong></li>
+</ul>
+<p>My first answer&#39;s 350 GB left out the overhead.</p>
+<h3>Updated path of one event</h3>
+<ol>
+<li>The sender POSTs the event. The API checks its signature and size.</li>
+<li>Using that sender&#39;s settings, the API finds the <strong>event key</strong> (provider ID, else business fields, else body hash) and the <strong>order ID</strong>.</li>
+<li>It writes to Kafka, partitioned by order ID. If Kafka doesn&#39;t confirm within about 2 seconds, it writes to SQS.</li>
+<li><strong>Kafka or SQS confirms, and we return <code>200</code>.</strong> If both fail, we return <code>503</code>.</li>
+<li>The archiver copies the raw event to S3. SQS events are moved into Kafka after recovery.</li>
+<li>The processor checks the dedup store and skips the event if it is <code>done</code>.</li>
+<li>If the event is over 7 days old, it also checks for a receipt in the database, then in the S3 completed list. It drops the event only if it finds one.</li>
+<li>In <strong>one database transaction</strong>, it saves the receipt and applies the version-safe update. If the receipt already exists, nothing changes.</li>
+<li>It marks the event <code>done</code> in the dedup store, then saves its Kafka offset.</li>
+<li>Failures go to the retry topic, then the DLQ. Replays keep the original event key and return to step 6.</li>
+</ol>
+<h3>What changed</h3>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>Before</th>
+<th>Now</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Two dedup writes with a claim</td>
+<td>One read, one write</td>
+</tr>
+<tr>
+<td>Dedup store was the main guarantee</td>
+<td>Receipt is the guarantee; dedup store is a filter</td>
+</tr>
+<tr>
+<td><code>503</code> whenever Kafka is down</td>
+<td>SQS fallback first</td>
+</tr>
+<tr>
+<td>Partition by event ID</td>
+<td>Partition by order ID</td>
+</tr>
+<tr>
+<td>No protection against wrong order</td>
+<td>Version checks and rules per event type</td>
+</tr>
+<tr>
+<td>Late events checked against raw S3 archive</td>
+<td>Checked against receipts</td>
+</tr>
+<tr>
+<td>Assumed an event ID exists</td>
+<td>Key set per sender, with hash fallback</td>
+</tr>
+<tr>
+<td>Fixed processing capacity</td>
+<td>Auto-scales from 2× to 5×</td>
+</tr>
+<tr>
+<td>350 GB of dedup storage</td>
+<td>700 GB billed</td>
+</tr>
+</tbody></table></div>
+<p><strong>For you to decide:</strong> do you accept the receipt-based version of 4A, and order ID as the partition key? If so, the design is ready for the final document.</p>
+</section>
+<section class="user"><h2>User</h2><p>I accept the receipt-based 4A and order ID as the partition key.<br>One gap before the document: the receipts database now takes about 5,800 writes/s on average and 29,000/s at peak, and holds about 15 billion receipts for 30 days. Which database do you recommend, how is it sharded, and does the unique check on the event key still work across shards? Give a rough monthly cost. Also, should we keep the DynamoDB filter or remove it and rely on receipts alone? Recommend one.<br>Then write the complete <code>design.md</code> using your recommendations, with:</p>
+<ol>
+<li>Problem, requirements and assumptions</li>
+<li>Scale numbers</li>
+<li>Architecture, with a Mermaid diagram</li>
+<li>The path of one event, including when we return 200</li>
+<li>Duplicates, ordering and late events</li>
+<li>Failure table: what breaks, what happens, how we recover</li>
+<li>Key decisions, with the rejected alternatives and why</li>
+<li>Monitoring and alerts, including daily tests of the SQS fallback</li>
+<li>Security: signature checks, encryption and access</li>
+<li>Total monthly cost, with estimates clearly marked</li>
+<li>Known limits, and what I would build first as a small version</li>
+</ol>
+<p>Keep it clear and under about 2,000 words. Say &quot;at-least-once delivery with effectively-once processing&quot;, never &quot;exactly once&quot;. Make sure the numbers agree everywhere.</p>
+</section>
+<section class="claude"><h2>Claude</h2><p class="file">File delivered: design.md (first version)</p>
+<p><code>design.md</code> is ready, with all 11 sections in about 1,900 words. I recalculated the main numbers and checked that the Mermaid diagram&#39;s syntax is valid. I haven&#39;t load-tested any of the capacity figures.</p>
+<h3>Receipts database: DynamoDB</h3>
+<ul>
+<li><strong>Sharding:</strong> DynamoDB splits data automatically by a hash of the primary key, here <code>senderId + eventKey</code>.</li>
+<li><strong>Unique check across shards:</strong> yes, it works. The same key always goes to the same partition, so &quot;create only if absent&quot; covers the whole table.</li>
+<li><strong>Cost:</strong> about <strong>$24,900 a month</strong>, including the order updates saved in the same transaction. This is high because <a rel="noopener noreferrer" href="https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis.html">each item in a transaction is billed as two writes: prepare, then commit</a>. We write two items, so that is four write units per event.</li>
+<li><strong>Why not MongoDB:</strong> <a rel="noopener noreferrer" href="https://www.mongodb.com/docs/manual/tutorial/maintain-uniqueness-in-sharded-clusters/">cluster-wide uniqueness needs the shard key at the start of the unique index</a>. That works if you shard by order ID, but you must size the shards yourself. My rough guess of 8 M60 shards costs about $24,700 before extra storage, so it isn&#39;t clearly cheaper.</li>
+</ul>
+<h3>DynamoDB filter: remove it</h3>
+<p>Receipts already reject duplicates, so the filter would cost about $6,500 a month to repeat that check. Instead, the processor reads the receipt first, for about $1,100. This replaces your 1A choice.</p>
+<h3>What changed in the design</h3>
+<ul>
+<li><strong>Late-event check:</strong> it now starts at 29 days instead of 7, because receipts last 30 days.</li>
+<li><strong>DLQ:</strong> it keeps events for 30 days, so your day-8 replay works.</li>
+<li><strong>Kafka storage:</strong> it rises from 30 TB to 32 TB, to hold the list of completed events.</li>
+</ul>
+<h3>Before you submit</h3>
+<ul>
+<li><strong>Total cost:</strong> about <strong>$36,000 a month</strong>. DynamoDB, Fargate and load balancer unit prices come from AWS pages; the larger Kafka broker price, S3, SQS, data transfer and monitoring are estimates.</li>
+<li><strong>Biggest assumption:</strong> orders must be stored in DynamoDB beside the receipts, because both share one transaction. If the company keeps orders in MongoDB, the receipts should move there too.</li>
+<li><strong>Likely interview question:</strong> &quot;Why is DynamoDB about 70% of the cost?&quot; Answer: it pays for the guarantee that a result is saved only once, and the bill depends heavily on the 2 KB event size.</li>
+</ul>
+</section>
+<section class="user"><h2>User</h2><p>Three fixes to <code>design.md</code>:</p>
+<ol>
+<li>Stale versions: if the order&#39;s version check fails, DynamoDB cancels the whole transaction, so the receipt isn&#39;t saved either and the event keeps retrying. Update steps and rules to detect which condition failed, and for a stale version, save the receipt alone.</li>
+<li>Kafka outage: waiting 2 seconds per request before SQS could pile up about 58,000 open requests at peak. Add a circuit breaker that goes straight to SQS after repeated failures and tests Kafka regularly. Update the failure table and alerts.</li>
+<li>Retention: the brief doesn&#39;t ask for 1 year. Move it from requirements to assumptions.</li>
+</ol>
+<p>Keep everything else unchanged, check that all sections still agree, and give me the full updated file.</p>
+</section>
+<section class="claude"><h2>Claude</h2><p class="file">File delivered: design.md (updated)</p>
+<p>The full updated <code>design.md</code> has all three fixes. I compared the edits with the previous version and checked the related sections for agreement; the Mermaid syntax is still valid.</p>
+<p><strong>1. Stale versions</strong></p>
+<ul>
+<li>Step 8 now reads DynamoDB&#39;s reason for cancelling:<ul>
+<li><strong>Receipt exists:</strong> a duplicate, so skip it.</li>
+<li><strong>Only the version check failed:</strong> save the receipt alone, marked <code>stale</code>.</li>
+<li><strong>Anything else:</strong> retry.</li>
+</ul>
+</li>
+<li>I also updated the receipt definition, ordering rules and failure table.</li>
+<li>The cost section now says a stale event uses 5 write units instead of 4. The total stays at about $36,000, assuming stale events are rare.</li>
+</ul>
+<p><strong>2. Kafka outage</strong></p>
+<ul>
+<li><strong>Circuit breaker:</strong> it opens when at least half the writes fail within 5 seconds, with a minimum of 20 failures. It tests Kafka every 10 seconds and closes after 3 successes in a row.</li>
+<li><strong>Waiting limit, which I added:</strong> a breaker alone can&#39;t stop the first pile-up, because no timeout is seen for 2 seconds. Each API server now allows at most 500 waiting Kafka writes and sends the rest straight to SQS.</li>
+<li>These numbers are starting values to tune in load tests. The diagram, failure table, decisions, alerts, quarterly test and build order now match.</li>
+</ul>
+<p><strong>3. Retention</strong></p>
+<ul>
+<li>One year is now assumption A9, not a requirement. The storage and cost figures are unchanged.</li>
+</ul>
+<p><strong>Two things to decide</strong></p>
+<ul>
+<li><strong>Length:</strong> the file is now about 2,250 words, over your 2,000 target, because you asked me to keep everything else unchanged. If the limit is strict, I&#39;d shorten sections 7 and 8 first.</li>
+<li><strong>A remaining gap:</strong> step 7 calls external services <em>before</em> step 8 finds out that an event is stale. An outdated &quot;shipped&quot; event could therefore still trigger an email. The simplest fix is to check the order&#39;s version in step 6 as well, which adds about $1,100 a month in reads. A small race would remain if two workers overlap.</li>
+</ul>
+<p>Do you want me to add that version check to step 6?</p>
+</section>
+<section class="user"><h2>User</h2><p>Yes, add the order version check to step 6, so a stale event skips the external call. Note the small remaining race when two workers overlap under known limits. Update the read cost, DynamoDB subtotal, total and the &quot;about 70%&quot; share if it changes. Keep the length as it is. Give me the final <code>design.md</code>.</p>
+</section>
+<section class="claude"><h2>Claude</h2><p class="file">File delivered: design.md (final)</p>
+<p>The final <code>design.md</code> is ready, with the order version check in step 6. The cost table adds up, and the Mermaid syntax is valid.</p>
+<p><strong>Step 6 now does two checks</strong></p>
+<ul>
+<li>It reads the receipt and the order&#39;s current version together.</li>
+<li>A stale event gets its receipt saved alone, marked <code>stale</code>, and skips the external call.</li>
+<li>Step 8 keeps its own version check, for orders that change after step 6. I updated the ordering rules and failure table to match.</li>
+</ul>
+<p><strong>The remaining race</strong> is under known limits: if two workers overlap on one order, an outdated external call may still go out, but the order itself stays correct.</p>
+<p><strong>Costs</strong></p>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>Item</th>
+<th>Before</th>
+<th>Now</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>DynamoDB reads</td>
+<td>$1,100</td>
+<td>$2,150</td>
+</tr>
+<tr>
+<td>DynamoDB peak scaling</td>
+<td>$1,400</td>
+<td>$1,500</td>
+</tr>
+<tr>
+<td>DynamoDB subtotal</td>
+<td>~$24,900</td>
+<td><strong>~$26,050</strong></td>
+</tr>
+<tr>
+<td>Total per month</td>
+<td>~$36,000</td>
+<td><strong>~$37,150</strong></td>
+</tr>
+<tr>
+<td>DynamoDB share</td>
+<td>~70%</td>
+<td><strong>~70%</strong> (unchanged)</td>
+</tr>
+</tbody></table></div>
+<ul>
+<li><strong>Peak scaling</strong> rose because the extra read is also needed at peak.</li>
+<li><strong>The 70% share</strong> isn&#39;t in the file; it was only in my interview note.</li>
+<li><strong>Stale events</strong> now cost 1 write unit when step 6 catches them, or 5 if only step 8 does.</li>
+<li><strong>Read limit:</strong> peak reads are now about 58,000 units per second, above DynamoDB&#39;s default of 40,000 per table. The known limits now say to request an increase for reads as well as writes.</li>
+</ul>
+<p>I didn&#39;t cut anything, so with these additions the file is about 2,370 words.</p>
+<p>Before you submit, practise explaining steps 3, 6 and 8 without notes: when we send <code>200</code>, how stale events are skipped, and why the receipt and order update share one transaction. Those are the likeliest follow-up questions.</p>
+</section>
+</main></body></html>
